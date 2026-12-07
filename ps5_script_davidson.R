@@ -343,7 +343,7 @@ mean(rec_fc_12$y)
 # 4.4a
 rec_fc_3 |>
   ggplot(aes(target)) +
-  geom_area(aes(y = y), fill = "grey85") +
+  geom_area(aes(y = y), fill = "grey") +
   geom_line(aes(y = logit_unemp), color = "orange") +
   labs(title = "Probability of Recession in Three Months, Logit with Unemployment Change", x = "Month being forecast", y = "Probability") +
   theme_minimal()
