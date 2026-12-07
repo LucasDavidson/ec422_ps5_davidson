@@ -272,3 +272,91 @@ bind_rows(elec_accuracy(elec_fc), elec_accuracy(elec_fc2)) |> arrange(RMSE)
 100 * (1 - elec_accuracy(elec_fc2)$RMSE[elec_accuracy(elec_fc2)$Model == "quadratic_templag"] / elec_accuracy(elec_fc)$RMSE[elec_accuracy(elec_fc)$Model == "quadratic"])
 100 * (1 - elec_accuracy(elec_fc2)$RMSE[elec_accuracy(elec_fc2)$Model == "boosting_templag"] / elec_accuracy(elec_fc)$RMSE[elec_accuracy(elec_fc)$Model == "boosting"])
 saveRDS(elec_fc2, "results/elec_fc2.rds")
+
+# 4.1
+ids <- c("USREC", "GS10", "TB3MS", "UNRATE")
+
+rec_raw <- map(ids, \(id) fredr(series_id = id) |> select(date, value) |> rename(!!id := value)) |>
+  reduce(inner_join, by = "date")
+write_csv(rec_raw, "data/recession_data.csv")
+rec_raw <- read_csv("data/recession_data.csv", show_col_types = FALSE)
+
+
+# 4.2
+rec_race <- function(h) {
+  d <- rec_raw |>
+    mutate(term = GS10 - TB3MS, dunemp = UNRATE - lag(UNRATE, 3), rec_h = lead(USREC, h)) |>
+    filter(date >= as.Date("1954-01-01"), date <= as.Date("2024-12-01") - months(h))
+  
+  first <- which(d$date == as.Date("1979-12-01"))
+  out <- NULL
+  
+  for (o in first:nrow(d)) {
+    train <- d[1:(o - h), ]
+    
+    m_term <- glm(rec_h ~ term, family = binomial, data = train)
+    m_unemp <- glm(rec_h ~ dunemp, family = binomial, data = train)
+    m_both <- glm(rec_h ~ term + dunemp, family = binomial, data = train)
+    m_rf <- ranger(factor(rec_h) ~ term + dunemp, data = train, probability = TRUE, num.trees = 500)
+    
+    out <- bind_rows(out, tibble(
+      origin = d$date[o],
+      target = d$date[o] + months(h),
+      y = d$rec_h[o],
+      bench = mean(train$rec_h),
+      logit_term = predict(m_term, d[o, ], type = "response"),
+      logit_unemp = predict(m_unemp, d[o, ], type = "response"),
+      logit_both = predict(m_both, d[o, ], type = "response"),
+      forest = predict(m_rf, d[o, ])$predictions[, "1"]))
+  }
+  
+  out
+}
+
+set.seed(422)
+rec_fc_3 <- rec_race(3)
+set.seed(422)
+rec_fc_12 <- rec_race(12)
+
+saveRDS(rec_fc_3, "results/rec_fc_3.rds")
+saveRDS(rec_fc_12, "results/rec_fc_12.rds")
+
+# 4.3
+score <- function(fc) {
+  fc |>
+    pivot_longer(bench:forest, names_to = "Model", values_to = "p") |>
+    group_by(Model) |>
+    summarise(Brier = mean((y - p)^2), AUC = as.numeric(auc(y, p, quiet = TRUE)))
+}
+
+score(rec_fc_3)
+score(rec_fc_12)
+
+# 4.3b
+rec_raw |>
+  filter(date >= as.Date("1954-01-01"), date <= as.Date("2024-12-01")) |>
+  summarise(recessions = sum(USREC == 1 & lag(USREC, default = 0) == 0))
+mean(rec_fc_3$y)
+mean(rec_fc_12$y)
+
+
+# 4.4a
+rec_fc_3 |>
+  ggplot(aes(target)) +
+  geom_area(aes(y = y), fill = "grey85") +
+  geom_line(aes(y = logit_unemp), color = "orange") +
+  labs(title = "Probability of Recession in Three Months, Logit with Unemployment Change", x = "Month being forecast", y = "Probability") +
+  theme_minimal()
+
+# 4.4b 
+roc_3 <- roc(rec_fc_3$y, rec_fc_3$logit_unemp, quiet = TRUE)
+plot(roc_3, legacy.axes = TRUE)
+
+rec_fc_3 |>
+  mutate(bin = cut(logit_unemp, c(0, 0.1, 0.2, 0.4, 1))) |>
+  group_by(bin) |>
+  summarise(months = n(), avg_forecast = mean(logit_unemp), share_recession = mean(y))
+
+# 4.4c
+rec_fc_3 |>
+  summarise(TPR = mean(logit_unemp[y == 1] > 0.25), FPR = mean(logit_unemp[y == 0] > 0.25))
